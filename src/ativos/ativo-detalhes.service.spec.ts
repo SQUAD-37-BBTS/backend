@@ -1,4 +1,8 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { vi } from 'vitest';
 import { AtivoDetalhesService } from './ativo-detalhes.service.js';
 
@@ -10,10 +14,19 @@ const dto = {
   resultado_decisao: 'Aprovado',
 };
 
+const COMPLETO = {
+  usa_ia: true,
+  usa_modelo_fundacional: false,
+  usa_dados_pessoais: false,
+  interage_com_cliente_final: false,
+  decisao_automatizada: false,
+  supervisao_humana: true,
+};
+
 function montar(opts: {
   situacao?: string;
   papeis?: number;
-  contextualizacao?: number;
+  respostas?: Record<string, unknown> | null;
 }) {
   const tx = {
     ativo: {
@@ -23,10 +36,22 @@ function montar(opts: {
       }),
       update: vi.fn().mockResolvedValue({ id: 'a1', situacao: 'Inventariado' }),
     },
-    papel_ativo: { count: vi.fn().mockResolvedValue(opts.papeis ?? 1) },
-    contextualizacao_avaliacao: {
-      count: vi.fn().mockResolvedValue(opts.contextualizacao ?? 1),
+    papel_ativo: {
+      count: vi.fn().mockResolvedValue(opts.papeis ?? 1),
+      create: vi.fn(),
+      delete: vi.fn(),
     },
+    contextualizacao_avaliacao: {
+      findUnique: vi
+        .fn()
+        .mockResolvedValue(
+          opts.respostas === null
+            ? null
+            : { respostas: opts.respostas ?? COMPLETO },
+        ),
+      upsert: vi.fn().mockResolvedValue({ id: 'c1' }),
+    },
+    motor_enquadramento: { findUnique: vi.fn(), upsert: vi.fn() },
     decisao: { create: vi.fn().mockResolvedValue({ id: 'd1' }) },
   };
   const prisma = { $transaction: (fn: (t: typeof tx) => unknown) => fn(tx) };
@@ -71,11 +96,37 @@ describe('registrarDecisao', () => {
   });
 
   it('aprovar sem questionário preenchido dá 409', async () => {
-    const { service, tx } = montar({ contextualizacao: 0 });
+    const { service, tx } = montar({ respostas: null });
     await expect(service.registrarDecisao('a1', dto, dono)).rejects.toThrow(
       ConflictException,
     );
     expect(tx.decisao.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['em branco', { origens: {} }, 'faltam 6 respostas'],
+    ['parcial', { ...COMPLETO, usa_ia: undefined }, 'falta 1 resposta'],
+    [
+      'sem o modelo fundacional usado',
+      { ...COMPLETO, usa_modelo_fundacional: true },
+      'falta 1 resposta',
+    ],
+  ])('aprovar com questionário %s dá 409', async (_, respostas, mensagem) => {
+    const { service, tx } = montar({ respostas });
+    await expect(service.registrarDecisao('a1', dto, dono)).rejects.toThrow(
+      mensagem,
+    );
+    expect(tx.decisao.create).not.toHaveBeenCalled();
+  });
+
+  it('rejeitar não exige questionário', async () => {
+    const { service, tx } = montar({ respostas: null });
+    await service.registrarDecisao(
+      'a1',
+      { ...dto, resultado_decisao: 'Rejeitado' },
+      dono,
+    );
+    expect(tx.decisao.create).toHaveBeenCalled();
   });
 
   it('ativo descontinuado não recebe decisão (409)', async () => {
@@ -83,6 +134,57 @@ describe('registrarDecisao', () => {
     await expect(service.registrarDecisao('a1', dto, dono)).rejects.toThrow(
       ConflictException,
     );
+  });
+});
+
+describe('ativo descontinuado é só leitura, inclusive para Admin', () => {
+  it.each([
+    [
+      'adicionar papel',
+      (s: AtivoDetalhesService) =>
+        s.adicionarPapel('a1', { pessoa_id: 'p', tipo_papel: 'Owner' }, admin),
+    ],
+    [
+      'remover papel',
+      (s: AtivoDetalhesService) => s.removerPapel('a1', 'p1', admin),
+    ],
+    [
+      'salvar questionário',
+      (s: AtivoDetalhesService) =>
+        s.salvarContextualizacao('a1', { respostas: COMPLETO }, admin),
+    ],
+    [
+      'definir trilha',
+      (s: AtivoDetalhesService) =>
+        s.salvarEnquadramento('a1', { trilha_governanca: 'T' }, admin.id),
+    ],
+  ])('%s dá 409', async (_, acao) => {
+    const { service, auditoria } = montar({ situacao: 'Descontinuado' });
+    await expect(acao(service)).rejects.toThrow(ConflictException);
+    expect(auditoria.registrar).not.toHaveBeenCalled();
+  });
+});
+
+describe('salvarContextualizacao', () => {
+  it('aceita rascunho parcial', async () => {
+    const { service, tx } = montar({});
+    await service.salvarContextualizacao(
+      'a1',
+      { respostas: { usa_ia: true } },
+      dono,
+    );
+    expect(tx.contextualizacao_avaliacao.upsert).toHaveBeenCalled();
+  });
+
+  it('recusa resposta que não é booleana', () => {
+    const { service } = montar({});
+    expect(() =>
+      service.salvarContextualizacao(
+        'a1',
+        { respostas: { usa_ia: 'sim' } },
+        dono,
+      ),
+    ).toThrow(BadRequestException);
   });
 });
 

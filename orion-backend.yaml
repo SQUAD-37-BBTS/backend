@@ -24,6 +24,10 @@ services:
       - RATE_LIMIT_LOGIN_MAX=${RATE_LIMIT_LOGIN_MAX}
       - RATE_LIMIT_LOGIN_BLOQUEIO_MIN=${RATE_LIMIT_LOGIN_BLOQUEIO_MIN}
       - RATE_LIMIT_REFRESH_MAX=${RATE_LIMIT_REFRESH_MAX}
+      # Sugestão por IA: sem GEMINI_API_KEY, o questionário segue só manual.
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL}
+      - IA_TIMEOUT_MS=${IA_TIMEOUT_MS}
     networks:
       - network_public
     healthcheck:

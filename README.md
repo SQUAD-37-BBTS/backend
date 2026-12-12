@@ -30,6 +30,7 @@ SEED_SENHA="..." npm run db:seed   # dados de exemplo (senha mín. 8; sem ela, �
 
 - A migration `prisma/migrations/20261026000000_init` é um baseline **idempotente**: num banco vazio cria tudo (tabelas, checks, índices e triggers); num banco que já tem o modelo não altera nada. Em um banco existente sem `_prisma_migrations`, marque-a como aplicada uma vez: `npx prisma migrate resolve --applied 20261026000000_init`.
 - Os triggers mantêm `updated_at` (a API não o preenche) e tornam `decisao` append-only.
+- O fuso do banco precisa ser **UTC** (confira com `SHOW timezone`). Em outro fuso, as datas gravadas pelos triggers aparecem deslocadas em relação às gravadas pela API. Trocar o fuso de um banco que já tem dados desloca as datas que a API gravou: faça backup e corrija essas colunas junto.
 - O seed é **apenas aditivo e idempotente**: não altera nem remove registros existentes e pode ser reexecutado. Cria pessoas (`*@orion.local`, uma Admin), domínios, catálogo, ativos com papéis, contextualização, enquadramento, decisões e auditoria.
 - O seed se recusa a rodar com `NODE_ENV=production` (cria um Admin com senha conhecida); para forçar, defina `SEED_PERMITIR_PRODUCAO=true`.
 - `src/generated/` (client do Prisma) é gerado por `npx prisma generate`.
@@ -52,6 +53,10 @@ Testes e lint: `npm run test`, `npm run test:e2e`, `npm run lint`.
 | `RATE_LIMIT_MAX` | Requisições/min por usuário (ou IP) | `120` |
 | `RATE_LIMIT_LOGIN_MAX`, `RATE_LIMIT_LOGIN_BLOQUEIO_MIN` | Tentativas de login/min e minutos de bloqueio ao estourar | `5`, `5` |
 | `RATE_LIMIT_REFRESH_MAX` | Refresh/min | `20` |
+| `CORS_ORIGINS` | Origens do front liberadas, separadas por vírgula | `http://localhost:5173` |
+| `GEMINI_API_KEY` | Chave da IA que sugere respostas do questionário. Sem ela, a sugestão responde `502` e o questionário segue manual | — |
+| `GEMINI_MODEL` | Modelo usado na sugestão | `gemini-flash-lite-latest` |
+| `IA_TIMEOUT_MS` | Timeout da chamada à IA (mantenha abaixo de `HTTP_TIMEOUT_MS`) | `7000` |
 
 ## Convenções da API
 
@@ -123,26 +128,34 @@ Observações: login limitado a `RATE_LIMIT_LOGIN_MAX` tentativas/min, com bloqu
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| GET | `/ativos` | 🔒 | Lista paginada. Filtros: `busca`, `dominio_id`, `situacao`, `criticidade`, `usa_cloud`, `pessoa_id` (ativos em que a pessoa tem algum papel). |
+| GET | `/ativos` | 🔒 | Lista paginada. Filtros: `busca`, `dominio_id`, `situacao`, `criticidade`, `usa_cloud`, `trilha`, `pessoa_id` (ativos em que a pessoa tem algum papel), `tipo_papel` (com `pessoa_id`, restringe ao papel), `sem_owner` (`true`/`false`), `sem_questionario` (`true`). Cada item traz `pendencias`. |
 | GET | `/ativos/:id` | 🔒 | Busca por ID. |
-| POST | `/ativos` | 🔒 | Cria. Corpo: `nome`, `tipo_componente`, `dominio_id`, `descricao?`, `objetivo?`, `situacao?`, `criticidade?`, `usa_cloud?`. |
-| PATCH | `/ativos/:id` | 🔒 | Atualiza qualquer campo da criação. |
+| POST | `/ativos` | 🔒 | Cria. Corpo: `nome`, `tipo_componente`, `dominio_id`, `descricao?`, `objetivo?`, `criticidade?`, `usa_cloud?`. Nasce em `Rascunho`, com quem criou como Owner. |
+| PATCH | `/ativos/:id` | 🔒 | Atualiza qualquer campo da criação (Owner, Responsável Técnico ou Admin). Em `situacao`, só aceita `Descontinuado`; `Inventariado` vem do registro de decisão. |
 | DELETE | `/ativos/:id` | 👑 | Remove (`204`). |
+
+Regras:
+
+- **Pendências** (`pendencias` no ativo, filtros e `/dashboard` usam a mesma definição): `sem_owner`, quando nenhum Owner está ativo no sistema; `sem_questionario`, quando o questionário está ausente ou incompleto. Ativo descontinuado não gera pendência.
+- **Descontinuado é definitivo:** cadastro, papéis, questionário e trilha passam a ser só leitura (`409`).
 
 **Papéis** (quem faz o quê no ativo)
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
 | GET | `/ativos/:id/papeis` | 🔒 | Lista papéis (com dados resumidos da pessoa). |
-| POST | `/ativos/:id/papeis` | 🔒 | Adiciona. Corpo: `pessoa_id`, `tipo_papel`. |
-| DELETE | `/ativos/:id/papeis/:papelId` | 🔒 | Remove (`204`). |
+| POST | `/ativos/:id/papeis` | 🔒 | Adiciona (Owner ou Admin). Corpo: `pessoa_id`, `tipo_papel`. |
+| DELETE | `/ativos/:id/papeis/:papelId` | 🔒 | Remove (`204`; Owner ou Admin). |
 
 **Contextualização** (questionário de avaliação)
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
 | GET | `/ativos/:id/contextualizacao` | 🔒 | Busca as respostas (`404` se ainda não preenchida). |
-| PUT | `/ativos/:id/contextualizacao` | 🔒 | Cria/substitui. Corpo: `{ respostas: { ... } }`. |
+| PUT | `/ativos/:id/contextualizacao` | 🔒 | Cria/substitui (Owner, Responsável Técnico ou Admin). Corpo: `{ respostas: { ... } }`. |
+| POST | `/ativos/:id/sugestao-ia` | 🔒 | Sugere respostas a partir da descrição do ativo (Owner, Responsável Técnico ou Admin). Nada é gravado. `422` se a descrição for curta; `502`/`504` se a IA falhar. |
+
+Perguntas: `usa_ia`, `usa_modelo_fundacional`, `usa_dados_pessoais`, `interage_com_cliente_final`, `decisao_automatizada` e `supervisao_humana`, todas `true`/`false`. `modelo_fundacional` é exigido quando `usa_modelo_fundacional` é `true`. O rascunho parcial é aceito; resposta que não seja booleana retorna `400`.
 
 **Enquadramento** (trilha de governança)
 
@@ -156,7 +169,16 @@ Observações: login limitado a `RATE_LIMIT_LOGIN_MAX` tentativas/min, com bloqu
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
 | GET | `/ativos/:id/decisoes` | 🔒 | Lista, da mais recente para a mais antiga. |
-| POST | `/ativos/:id/decisoes` | 🔒 | Registra. Corpo: `tipo_decisao`, `justificativa`, `resultado_decisao`. O responsável é o usuário autenticado. |
+| POST | `/ativos/:id/decisoes` | 🔒 | Registra (Owner ou Admin). Corpo: `tipo_decisao`, `justificativa`, `resultado_decisao`. O responsável é o usuário autenticado. |
+
+`Aprovado` ou `Risco_Aceito` em um ativo em `Rascunho` o torna `Inventariado`. Para isso o questionário precisa estar completo; senão, `409` com a quantidade de respostas que faltam.
+
+**Recomendação de governança** (calculada a partir do estado atual do ativo)
+
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| GET | `/ativos/:id/recomendacao` | 🔒 | Recomendações pendentes, `ultima_resposta` e `respondida` (`true` se a lista atual já foi respondida). |
+| POST | `/ativos/:id/recomendacao` | 🔒 | Responde (Owner ou Admin). Corpo: `acao` (`Aceitar` \| `Rejeitar`), `justificativa`. Vira uma decisão. `409` se não houver pendência ou se ela já foi respondida. |
 
 Valores aceitos:
 
@@ -178,7 +200,7 @@ Leitura para qualquer usuário autenticado; escrita somente Admin.
 | GET | `/catalogo/modelos` | 🔒 | Lista paginada. Filtros: `busca`, `situacao`. |
 | GET | `/catalogo/modelos/:id` | 🔒 | Busca por ID. |
 | POST | `/catalogo/modelos` | 👑 | Cria. Corpo: `fornecedor`, `modelo`, `responsavel_id`, `versao_variante?`, `situacao?`, `restricoes_uso?`, `inicio_vigencia?`, `proxima_revisao?` (datas ISO `YYYY-MM-DD`). |
-| PATCH | `/catalogo/modelos/:id` | 👑 | Atualiza qualquer campo da criação. |
+| PATCH | `/catalogo/modelos/:id` | 👑 | Atualiza qualquer campo da criação. `null` nas datas as apaga. |
 | DELETE | `/catalogo/modelos/:id` | 👑 | Remove (`204`). |
 
 `situacao` (modelo): `Homologado`, `Em_Avaliacao`, `Restrito`, `Descontinuado`.
@@ -193,11 +215,17 @@ Leitura para qualquer usuário autenticado; escrita somente Admin.
 | PATCH | `/catalogo/tecnologias/:id` | 👑 | Atualiza `nome_tec` e/ou `fornecedor`. |
 | DELETE | `/catalogo/tecnologias/:id` | 👑 | Remove (`204`). |
 
+### Dashboard — `/dashboard`
+
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| GET | `/dashboard` | 🔒 | Indicadores consolidados e contagem de pendências. Filtro: `dominio_id`. |
+
 ### Auditoria — `/auditoria`
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| GET | `/auditoria` | 👑 | Lista paginada de registros de auditoria. Filtros: `tabela`, `usuario_id`. |
+| GET | `/auditoria` | 👑 | Lista paginada de registros de auditoria. Filtros: `tabela`, `usuario_id`, `de` e `ate` (data e hora ISO 8601, inclusive). Cada registro traz `ativo` (`id`, `nome`) quando se refere a um ativo que ainda existe. |
 
 ---
 

@@ -6,12 +6,25 @@ import {
 } from './recomendacao.service.js';
 
 const dono = { id: 'u-owner', email: 'o@x.com', papel: 'Usuario' as const };
-const owner = [{ tipo_papel: 'Owner' }];
+const owner = [{ tipo_papel: 'Owner', pessoa: { ativo: true } }];
 
 describe('gerarRecomendacoes', () => {
   it('ativo sem Owner gera recomendação', () => {
     const r = gerarRecomendacoes([], { usa_ia: false });
     expect(r.map((x) => x.codigo)).toEqual(['sem_owner']);
+  });
+
+  it('Owner desativado conta como ativo sem Owner', () => {
+    const r = gerarRecomendacoes(
+      [{ tipo_papel: 'Owner', pessoa: { ativo: false } }],
+      { usa_ia: false },
+    );
+    expect(r.map((x) => x.codigo)).toEqual(['sem_owner']);
+  });
+
+  it('questionário salvo em branco conta como não preenchido', () => {
+    const r = gerarRecomendacoes(owner, { origens: {} });
+    expect(r.map((x) => x.codigo)).toEqual(['sem_questionario']);
   });
 
   it('sem questionário recomenda preenchê-lo', () => {
@@ -43,7 +56,12 @@ describe('gerarRecomendacoes', () => {
   });
 });
 
-function montar(opts: { papeis?: number; papel_ativo?: object[]; situacao?: string }) {
+function montar(opts: {
+  papeis?: number;
+  papel_ativo?: object[];
+  situacao?: string;
+  ultima?: { justificativa: string };
+}) {
   const tx = {
     ativo: {
       findUniqueOrThrow: vi.fn().mockResolvedValue({
@@ -53,9 +71,15 @@ function montar(opts: { papeis?: number; papel_ativo?: object[]; situacao?: stri
       }),
     },
     papel_ativo: { count: vi.fn().mockResolvedValue(opts.papeis ?? 1) },
-    decisao: { create: vi.fn().mockResolvedValue({ id: 'd1' }) },
+    decisao: {
+      create: vi.fn().mockResolvedValue({ id: 'd1' }),
+      findFirst: vi.fn().mockResolvedValue(opts.ultima ?? null),
+    },
   };
-  const prisma = { $transaction: (fn: (t: typeof tx) => unknown) => fn(tx) };
+  const prisma = {
+    ...tx,
+    $transaction: (fn: (t: typeof tx) => unknown) => fn(tx),
+  };
   const auditoria = { registrar: vi.fn() };
   const service = new RecomendacaoService(prisma as never, auditoria as never);
   return { service, tx, auditoria };
@@ -98,6 +122,30 @@ describe('responder', () => {
       tipo_decisao: 'Recomendacao_Rejeitada',
       resultado_decisao: 'Risco_Aceito',
     });
+  });
+
+  it('a mesma recomendação só é respondida uma vez', async () => {
+    const primeira = montar({});
+    await primeira.service.responder(
+      'a1',
+      { acao: 'Aceitar', justificativa: 'vou definir' },
+      dono,
+    );
+    const ultima = primeira.tx.decisao.create.mock.calls[0][0].data;
+
+    const { service, tx } = montar({ ultima });
+    expect((await service.buscar('a1')).respondida).toBe(true);
+    await expect(
+      service.responder('a1', { acao: 'Rejeitar', justificativa: 'x' }, dono),
+    ).rejects.toThrow(ConflictException);
+    expect(tx.decisao.create).not.toHaveBeenCalled();
+  });
+
+  it('lista de recomendações diferente volta a pedir resposta', async () => {
+    const { service } = montar({
+      ultima: { justificativa: 'ok\n\nRecomendação: Outra coisa.' },
+    });
+    expect((await service.buscar('a1')).respondida).toBe(false);
   });
 
   it('sem recomendação pendente dá 409', async () => {

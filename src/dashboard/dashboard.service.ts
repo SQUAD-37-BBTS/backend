@@ -1,4 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import {
+  SEM_OWNER,
+  SEM_QUESTIONARIO,
+} from '../ativos/ativo-pendencias.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { DashboardQueryDto } from './dashboard.dto.js';
@@ -56,14 +60,10 @@ export class DashboardService {
         orderBy: { trilha_governanca: 'asc' },
         _count: { _all: true },
       }),
-      this.prisma.ativo.count({
-        where: { ...base, papel_ativo: { none: { tipo_papel: 'Owner' } } },
-      }),
+      this.prisma.ativo.count({ where: { AND: [base, SEM_OWNER] } }),
       // Rascunho = ainda não recebeu decisão de aprovação/risco aceito.
       this.prisma.ativo.count({ where: { ...base, situacao: 'Rascunho' } }),
-      this.prisma.ativo.count({
-        where: { ...base, contextualizacao_avaliacao: { is: null } },
-      }),
+      this.prisma.ativo.count({ where: { AND: [base, SEM_QUESTIONARIO] } }),
     ]);
 
     const dominios = await this.prisma.dominio.findMany({

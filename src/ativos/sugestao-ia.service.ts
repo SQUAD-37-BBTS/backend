@@ -8,16 +8,10 @@ import {
 import type { UsuarioAutenticado } from '../auth/decorators.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { exigirPapelNoAtivo } from './ativo-permissoes.js';
+import { PERGUNTAS_QUESTIONARIO } from './questionario.js';
 
 /** Perguntas Sim/Não do questionário que a IA pode pré-preencher. */
-export const CAMPOS_SUGERIVEIS = [
-  'usa_ia',
-  'usa_modelo_fundacional',
-  'usa_dados_pessoais',
-  'interage_com_cliente_final',
-  'decisao_automatizada',
-  'supervisao_humana',
-] as const;
+export const CAMPOS_SUGERIVEIS = PERGUNTAS_QUESTIONARIO;
 
 export type CampoSugerivel = (typeof CAMPOS_SUGERIVEIS)[number];
 export type Sugestoes = Partial<
@@ -76,7 +70,8 @@ export class SugestaoIaService {
       throw new BadGatewayException('Serviço de IA indisponível');
     }
 
-    const modelo = process.env.GEMINI_MODEL ?? 'gemini-flash-lite-latest';
+    // `||`: no deploy, variável declarada sem valor chega como texto vazio.
+    const modelo = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest';
     try {
       // Só dados do próprio ativo seguem para a API externa (nunca pessoas).
       const bruto = await this.chamarProvedor(modelo, {
@@ -103,7 +98,7 @@ export class SugestaoIaService {
 
     const base = process.env.GEMINI_BASE_URL ??
       'https://generativelanguage.googleapis.com/v1beta';
-    const timeoutMs = Number(process.env.IA_TIMEOUT_MS ?? 7_000);
+    const timeoutMs = Number(process.env.IA_TIMEOUT_MS || 7_000);
 
     let resposta: Response;
     try {

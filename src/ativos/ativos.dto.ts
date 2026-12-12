@@ -89,13 +89,29 @@ export class AtivosQueryDto extends PaginacaoQueryDto {
   @IsIn(TIPO_PAPEL)
   tipo_papel?: string;
 
-  /** true lista só ativos sem Owner (pendência); false, só os com Owner. */
+  /**
+   * true lista ativos em uso sem Owner ativo (pendência); false, os que têm
+   * Owner ativo. Mesma regra do indicador do dashboard.
+   */
   @IsOptional()
   @Transform(({ value }) =>
     value === 'true' ? true : value === 'false' ? false : value,
   )
   @IsBoolean()
   sem_owner?: boolean;
+
+  /** true lista ativos em uso com o questionário ausente ou incompleto. */
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === 'true' ? true : value === 'false' ? false : value,
+  )
+  @IsIn([true])
+  sem_questionario?: true;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  trilha?: string;
 }
 
 export class CriarPapelDto {

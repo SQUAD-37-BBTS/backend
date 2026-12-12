@@ -14,6 +14,13 @@ interface Registro {
   motivo?: string;
 }
 
+interface FiltrosAuditoria extends PaginacaoQueryDto {
+  tabela?: string;
+  usuario_id?: string;
+  de?: string;
+  ate?: string;
+}
+
 // Serializa para JSON removendo campos sensíveis.
 const paraJson = (valor: unknown) =>
   valor === undefined
@@ -23,6 +30,20 @@ const paraJson = (valor: unknown) =>
           chave === 'senha_hash' ? undefined : v,
         ),
       ) as Prisma.InputJsonValue);
+
+/** Ativo a que o registro se refere: o próprio ou o dono do sub-recurso. */
+function ativoDoRegistro(log: {
+  tabela_afetada: string;
+  valor_antigo: Prisma.JsonValue;
+  valor_novo: Prisma.JsonValue;
+}) {
+  const valor = (log.valor_novo ?? log.valor_antigo) as Record<
+    string,
+    unknown
+  > | null;
+  const id = log.tabela_afetada === 'ativo' ? valor?.id : valor?.ativo_id;
+  return typeof id === 'string' ? id : null;
+}
 
 @Injectable()
 export class AuditoriaService {
@@ -41,14 +62,16 @@ export class AuditoriaService {
     });
   }
 
-  async listar(
-    filtros: PaginacaoQueryDto & { tabela?: string; usuario_id?: string },
-  ) {
+  async listar(filtros: FiltrosAuditoria) {
     const where: Prisma.log_auditoriaWhereInput = {
       tabela_afetada: filtros.tabela,
       usuario_id: filtros.usuario_id,
+      data_alteracao: {
+        gte: filtros.de && new Date(filtros.de),
+        lte: filtros.ate && new Date(filtros.ate),
+      },
     };
-    const [dados, total] = await this.prisma.$transaction([
+    const [logs, total] = await this.prisma.$transaction([
       this.prisma.log_auditoria.findMany({
         where,
         orderBy: { data_alteracao: 'desc' },
@@ -57,6 +80,19 @@ export class AuditoriaService {
       }),
       this.prisma.log_auditoria.count({ where }),
     ]);
+
+    // Papéis, questionário e decisões só guardam o id do ativo: o nome é
+    // acrescentado aqui para o registro ser legível. Ativo removido fica null.
+    const ids = logs.map(ativoDoRegistro);
+    const ativos = await this.prisma.ativo.findMany({
+      where: { id: { in: [...new Set(ids.filter((id) => id !== null))] } },
+      select: { id: true, nome: true },
+    });
+    const porId = new Map(ativos.map((a) => [a.id, a]));
+    const dados = logs.map((log, i) => ({
+      ...log,
+      ativo: porId.get(ids[i] ?? '') ?? null,
+    }));
     return { dados, total, pagina: filtros.pagina, limite: filtros.limite };
   }
 }

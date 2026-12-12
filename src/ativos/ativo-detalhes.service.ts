@@ -7,13 +7,14 @@ import { AuditoriaService } from '../auditoria/auditoria.service.js';
 import type { UsuarioAutenticado } from '../auth/decorators.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { exigirPapelNoAtivo } from './ativo-permissoes.js';
+import { exigirAtivoEmUso, exigirPapelNoAtivo } from './ativo-permissoes.js';
 import type {
   CriarDecisaoDto,
   CriarPapelDto,
   SalvarContextualizacaoDto,
   SalvarEnquadramentoDto,
 } from './ativos.dto.js';
+import { respostasPendentes, validarRespostas } from './questionario.js';
 
 const PESSOA_RESUMO = {
   select: { id: true, nome: true, email: true },
@@ -63,7 +64,9 @@ export class AtivoDetalhesService {
   ) {
     const usuarioId = usuario.id;
     return this.prisma.$transaction(async (tx) => {
-      await exigirPapelNoAtivo(tx, ativoId, usuario, ['Owner']);
+      exigirAtivoEmUso(
+        await exigirPapelNoAtivo(tx, ativoId, usuario, ['Owner']),
+      );
       const novo = await tx.papel_ativo.create({
         data: { ativo_id: ativoId, ...dto },
         include: { pessoa: PESSOA_RESUMO },
@@ -85,7 +88,9 @@ export class AtivoDetalhesService {
   ) {
     const usuarioId = usuario.id;
     return this.prisma.$transaction(async (tx) => {
-      await exigirPapelNoAtivo(tx, ativoId, usuario, ['Owner']);
+      exigirAtivoEmUso(
+        await exigirPapelNoAtivo(tx, ativoId, usuario, ['Owner']),
+      );
       // where com ativo_id garante que o papel pertence ao ativo da URL.
       const antigo = await tx.papel_ativo.delete({
         where: { id: papelId, ativo_id: ativoId },
@@ -107,6 +112,7 @@ export class AtivoDetalhesService {
     });
   }
 
+  /** Aceita rascunho parcial; a aprovação é que exige todas as respostas. */
   salvarContextualizacao(
     ativoId: string,
     dto: SalvarContextualizacaoDto,
@@ -114,12 +120,15 @@ export class AtivoDetalhesService {
   ) {
     const usuarioId = usuario.id;
     validarOrigens(dto.respostas.origens);
+    validarRespostas(dto.respostas);
     const respostas = dto.respostas as Prisma.InputJsonObject;
     return this.prisma.$transaction(async (tx) => {
-      await exigirPapelNoAtivo(tx, ativoId, usuario, [
-        'Owner',
-        'Responsavel_Tecnico',
-      ]);
+      exigirAtivoEmUso(
+        await exigirPapelNoAtivo(tx, ativoId, usuario, [
+          'Owner',
+          'Responsavel_Tecnico',
+        ]),
+      );
       const antigo = await tx.contextualizacao_avaliacao.findUnique({
         where: { ativo_id: ativoId },
       });
@@ -155,6 +164,12 @@ export class AtivoDetalhesService {
     usuarioId: string,
   ) {
     return this.prisma.$transaction(async (tx) => {
+      exigirAtivoEmUso(
+        await tx.ativo.findUniqueOrThrow({
+          where: { id: ativoId },
+          select: { situacao: true },
+        }),
+      );
       const antigo = await tx.motor_enquadramento.findUnique({
         where: { ativo_id: ativoId },
       });
@@ -188,7 +203,7 @@ export class AtivoDetalhesService {
   /**
    * Só o Owner do ativo (ou Admin) decide; a decisão é sempre ato humano.
    * Aprovar ou aceitar risco de um ativo em Rascunho o torna Inventariado,
-   * desde que o questionário já tenha sido preenchido (etapa 3 do pipeline).
+   * desde que o questionário esteja completo (etapa 3 do pipeline).
    */
   registrarDecisao(
     ativoId: string,
@@ -212,12 +227,16 @@ export class AtivoDetalhesService {
         (dto.resultado_decisao === 'Aprovado' ||
           dto.resultado_decisao === 'Risco_Aceito');
       if (inventaria) {
-        const respondeu = await tx.contextualizacao_avaliacao.count({
+        const questionario = await tx.contextualizacao_avaliacao.findUnique({
           where: { ativo_id: ativoId },
+          select: { respostas: true },
         });
-        if (!respondeu) {
+        const faltam = respostasPendentes(
+          questionario?.respostas as Record<string, unknown> | undefined,
+        ).length;
+        if (faltam) {
           throw new ConflictException(
-            'Preencha o questionário de avaliação antes de aprovar o ativo',
+            `Complete o questionário de avaliação antes de aprovar o ativo (${faltam === 1 ? 'falta 1 resposta' : `faltam ${faltam} respostas`})`,
           );
         }
       }

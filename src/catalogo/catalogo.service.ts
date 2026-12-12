@@ -16,15 +16,13 @@ const INCLUDE_MODELO = {
   pessoa: { select: { id: true, nome: true, email: true } },
 } satisfies Prisma.catalogo_modelo_fundacionalInclude;
 
-// Colunas @db.Date: converte 'YYYY-MM-DD' em Date.
+// Colunas @db.Date: converte 'YYYY-MM-DD' em Date. Ausente não altera a
+// coluna; null apaga a data.
+const paraData = (valor?: string | null) => valor && new Date(valor);
 const datas = (dto: AtualizarModeloDto) => ({
   ...dto,
-  inicio_vigencia: dto.inicio_vigencia
-    ? new Date(dto.inicio_vigencia)
-    : undefined,
-  proxima_revisao: dto.proxima_revisao
-    ? new Date(dto.proxima_revisao)
-    : undefined,
+  inicio_vigencia: paraData(dto.inicio_vigencia),
+  proxima_revisao: paraData(dto.proxima_revisao),
 });
 
 @Injectable()
