@@ -4,7 +4,7 @@ services:
 
   # ---------- Backend Orion (NestJS) ----------
   orion_backend:
-    image: ghcr.io/squad-37-bbts/backend:latest
+    image: jvxtor/orion-backend:latest
     environment:
       - NODE_ENV=production
       - PORT=3000
